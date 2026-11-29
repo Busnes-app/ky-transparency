@@ -10,10 +10,21 @@ The design is the key-transparency spec in
 
 The root module uses the Go standard library only.
 
+## Packages
+
+| Package | What it is |
+| --- | --- |
+| `smt` | The map: a sparse Merkle tree of depth 256 over opaque labels, with versioned leaves, inclusion and absence proofs. |
+| `epochlog` | The log of map roots: an RFC 6962 tree with inclusion and consistency proofs, and the epoch leaf encoding. |
+| `policy` | The client's witness threshold, and `CheckTransition`, which refuses a witness-list change that lets old and new client releases accept disjoint quorums. |
+
+`testdata/vectors.json` is the contract other implementations (the ky-primitives `kt`
+package, the browser build) must match.
+
 ## Status
 
-Nothing here is ready for use. Build step 1 (the map, the epoch log, their proofs and the
-witness policy) is under way.
+Build step 1 of the spec. Not ready for use: there is no log service, no checkpoint
+signing and no witness yet.
 
 ## Checks
 
