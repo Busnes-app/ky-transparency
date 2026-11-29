@@ -23,8 +23,42 @@ package, the browser build) must match.
 
 ## Status
 
-Build step 1 of the spec. Not ready for use: there is no log service, no checkpoint
-signing and no witness yet.
+Build step 1 of the spec. The Linux witness audits log-signed checkpoints offline. The log
+service and the witness's public HTTP and evidence endpoints are not implemented yet.
+
+## Run an offline witness
+
+Build with `go build ./cmd/kt-witness`. Use one trusted config and private state directory
+per cell. For example (replace the placeholder key and dates):
+
+```json
+{
+  "cell": "test-cell",
+  "origin": "log.example.org/test-cell",
+  "log_vkey": "<pinned C2SP Ed25519 verifier key>",
+  "witness_name": "witness.example.org",
+  "policy_history": [{
+    "name": "example-policy",
+    "groups": [{"witnesses": ["witness.example.org"], "threshold": 1}],
+    "released": "2026-12-01T00:00:00Z",
+    "not_after": "2027-12-01T00:00:00Z"
+  }]
+}
+```
+
+- `kt-witness keygen -config config.json -state ./state` creates a new state directory and
+  prints the witness verifier key. It never imports a key or resets existing state.
+- `kt-witness cosign -config config.json -state ./state < request.json` checks policy history
+  and verifies and audits the checkpoint before emitting its C2SP cosignature. A request
+  contains `checkpoint` (the log-signed note) and `epochs` (the new epochs in order; empty
+  when refreshing the current checkpoint). Each epoch contains `index` (zero-based), `time`
+  (Unix seconds), and `changes` (new leaves with `label`, `version`, and `statement`, the two
+  hashes in hex).
+
+On refusal the command exits nonzero, prints the reason to stderr, and emits no signature.
+The command replays a bounded local history from genesis (64 MiB of JSON). Do not restore
+an older snapshot or copy the key to another process or machine. If current state is lost,
+retire the key and run a new key ceremony.
 
 ## Checks
 
