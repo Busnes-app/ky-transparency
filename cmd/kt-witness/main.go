@@ -1,7 +1,7 @@
 //go:build linux
 
-// kt-witness audits checkpoints offline. Both subcommands take -config FILE
-// and -state DIR. The config JSON has cell, origin, log_vkey, witness_name and
+// kt-witness audits checkpoints offline or via C2SP add-checkpoint.
+// All subcommands take -config FILE and -state DIR. The config JSON has cell, origin, log_vkey, witness_name and
 // policy_history (an array of policy.Policy for this cell).
 //
 // keygen creates a new private state directory and prints the witness vkey.
@@ -11,12 +11,12 @@
 // epoch has index (zero-based), time (Unix seconds), and changes (new smt.Leaf
 // values, with hex label and statement hashes and an integer version).
 //
-// ponytail: no HTTP/evidence service yet. Replay all audited changes from
-// genesis and rebuild the RFC 6962 root instead of taking proofs on trust.
+// Replay the audited changes from genesis and rebuild the RFC 6962 root.
 package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -43,6 +43,7 @@ type config struct {
 	LogVKey       string          `json:"log_vkey"`
 	WitnessName   string          `json:"witness_name"`
 	PolicyHistory []policy.Policy `json:"policy_history"`
+	LogURL        string          `json:"log_url,omitempty"`
 }
 
 func (cfg config) validate(now time.Time) (checkpoint.Verifier, error) {
@@ -66,9 +67,10 @@ func (cfg config) validate(now time.Time) (checkpoint.Verifier, error) {
 }
 
 type epoch struct {
-	Index   *uint64    `json:"index"`
-	Time    *int64     `json:"time"`
-	Changes []smt.Leaf `json:"changes"`
+	Index               *uint64    `json:"index"`
+	Time                *int64     `json:"time"`
+	Changes             []smt.Leaf `json:"changes"`
+	proofOld, proofRoot *smt.Hash
 }
 
 type request struct {
@@ -89,6 +91,9 @@ func (a *audit) append(cell string, e epoch) error {
 	if e.Time == nil || *e.Time < 0 || len(e.Changes) == 0 {
 		return fmt.Errorf("audit: epoch %d needs a Unix timestamp and at least one change", index)
 	}
+	if e.proofOld != nil && a.m.Root() != *e.proofOld {
+		return errors.New("audit: old proof root does not match replayed map")
+	}
 	seen := make(map[smt.Label]struct{}, len(e.Changes))
 	for _, leaf := range e.Changes {
 		if _, found := seen[leaf.Label]; found {
@@ -103,6 +108,9 @@ func (a *audit) append(cell string, e epoch) error {
 			return fmt.Errorf("audit: epoch %d: %w", index, err)
 		}
 		a.m = m
+	}
+	if e.proofRoot != nil && a.m.Root() != *e.proofRoot {
+		return errors.New("audit: new proof root does not match replayed map")
 	}
 	entry, err := epochlog.EpochLeaf(cell, index, a.m.Root(), time.Unix(*e.Time, 0))
 	if err != nil {
@@ -135,13 +143,14 @@ func parseHead(note, origin string, logKey checkpoint.Verifier) (checkpoint.Chec
 }
 
 func run(args []string, in io.Reader, out, stderr io.Writer) error {
-	if len(args) == 0 || (args[0] != "keygen" && args[0] != "cosign") {
-		return errors.New("usage: kt-witness {keygen|cosign} -config FILE -state DIR")
+	if len(args) == 0 || (args[0] != "keygen" && args[0] != "cosign" && args[0] != "serve") {
+		return errors.New("usage: kt-witness {keygen|cosign|serve} -config FILE -state DIR")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configPath := flags.String("config", "", "cell config JSON: cell, origin, log_vkey, witness_name, policy_history")
 	statePath := flags.String("state", "", "private witness state directory (must not exist for keygen)")
+	listen := flags.String("listen", "127.0.0.1:8081", "serve behind an HTTPS reverse proxy")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -170,6 +179,9 @@ func run(args []string, in io.Reader, out, stderr io.Writer) error {
 		_, err = fmt.Fprintln(out, vkey)
 		return err
 	}
+	if args[0] == "serve" {
+		return serve(*listen, *statePath, cfg, logKey)
+	}
 	return cosign(*statePath, cfg, logKey, in, out)
 }
 
@@ -187,6 +199,10 @@ func cosign(path string, cfg config, logKey checkpoint.Verifier, in io.Reader, o
 	if err := readJSON(in, maxRequest, &req); err != nil {
 		return fmt.Errorf("request: %w", err)
 	}
+	return accept(s, cfg, logKey, key, st, req, out, time.Now)
+}
+
+func accept(s *store, cfg config, logKey checkpoint.Verifier, key ed25519.PrivateKey, st savedState, req request, out io.Writer, clock func() time.Time) error {
 	c, err := parseHead(req.Checkpoint, cfg.Origin, logKey)
 	if err != nil {
 		return err
@@ -245,7 +261,7 @@ func cosign(path string, cfg config, logKey checkpoint.Verifier, in io.Reader, o
 	if err := s.dir.Sync(); err != nil {
 		return fmt.Errorf("sync accepted audit: %w", err)
 	}
-	now := time.Now().Unix()
+	now := clock().Unix()
 	if now < 0 {
 		return errors.New("system clock is before the Unix epoch")
 	}

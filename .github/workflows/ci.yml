@@ -14,8 +14,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go: ['1.26.x', 'stable']
+        go: ['1.27.x', 'stable']
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: kt
+          POSTGRES_PASSWORD: kt-ci
+          POSTGRES_DB: kt
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd 'pg_isready -U kt -d kt'
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,7 +39,22 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go build ./...
       - run: go vet ./...
-      - run: go test -race -count=1 ./...
+      - run: go test -p 2 -race -count=1 ./...
+        env:
+          KY_TEST_POSTGRES_DSN: postgres://kt:kt-ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/kt?sslmode=disable
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          docker buildx create --name kt-ci --driver docker-container --use
+          trap 'docker buildx rm kt-ci' EXIT
+          docker buildx build --platform linux/amd64,linux/arm64 --output "type=oci,dest=$RUNNER_TEMP/kt-log.tar" .
+          docker buildx build --load -t kt-log:ci .
+          docker run --rm --network none --read-only kt-log:ci -h
 
   lint:
     runs-on: ubuntu-latest
