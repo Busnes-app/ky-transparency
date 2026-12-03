@@ -74,7 +74,7 @@ func integrationDB(t *testing.T) *sql.DB {
 	return db
 }
 
-func memoryObjects() http.Handler {
+func memoryObjects(failCheckpoint *atomic.Bool) http.Handler {
 	var mu sync.Mutex
 	objects := map[string][]byte{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,6 +87,10 @@ func memoryObjects() http.Handler {
 		data, found := objects[r.URL.Path]
 		etag := fmt.Sprintf("\"%x\"", sha256.Sum256(data))
 		if r.Method == http.MethodPut {
+			if strings.HasSuffix(r.URL.Path, "/checkpoint") && failCheckpoint.Load() {
+				w.WriteHeader(500)
+				return
+			}
 			if found && r.Header.Get("If-None-Match") == "*" || r.Header.Get("If-Match") != "" && (!found || r.Header.Get("If-Match") != etag) {
 				w.WriteHeader(412)
 				return
@@ -117,8 +121,9 @@ func memoryObjects() http.Handler {
 func TestCellLogPostgres(t *testing.T) {
 	db := integrationDB(t)
 	now := time.Now().Truncate(time.Second)
-	at := now.Add(-3 * time.Minute)
-	obj := httptest.NewTLSServer(memoryObjects())
+	at := now.Add(-5 * time.Minute)
+	var failCheckpoint atomic.Bool
+	obj := httptest.NewTLSServer(memoryObjects(&failCheckpoint))
 	defer obj.Close()
 	client := ktwire.Client()
 	client.Transport = obj.Client().Transport
@@ -248,6 +253,35 @@ func TestCellLogPostgres(t *testing.T) {
 	check := logHTTP.URL + "/v1/checkpoint"
 	q := url.Values{"label": {label.String()}, "org": {org}, "subject": {subject}, "kind": {kt.MessagesMaster}}
 	lookup := func() string { return logHTTP.URL + "/v1/lookup?" + q.Encode() }
+	call("GET", lookup(), "", "fixture", 503)
+	independentTime.Store(now.Add(time.Hour).Unix())
+	if err := service.Tick(t.Context(), at); err == nil {
+		t.Fatal("future independent cosignature counted")
+	}
+	independentTime.Store(now.Add(-time.Hour).Unix())
+	if err := service.Tick(t.Context(), at); err == nil {
+		t.Fatal("stale independent cosignature counted")
+	}
+	call("GET", check, "", "", 503)
+	call("GET", obj.URL+"/kt-test/kt/cells/"+cell+"/checkpoint", "", "", 404)
+	independentTime.Store(now.Add(-5 * time.Second).Unix())
+	if err := service.Tick(t.Context(), at); err != nil {
+		t.Fatal(err)
+	}
+	var empty struct {
+		kt.ViewProof
+		kt.Entry
+	}
+	if err := json.Unmarshal(call("GET", lookup(), "", "fixture", 200), &empty); err != nil {
+		t.Fatal(err)
+	}
+	genesis, err := ktv.VerifyView(empty.ViewProof, nil, kt.FirstSight, time.Now())
+	if err != nil || genesis.Head().Size != 1 {
+		t.Fatalf("no witnessed empty genesis: %v", err)
+	}
+	if found, err := genesis.VerifyStatement(org, subject, kt.MessagesMaster, empty.Entry); err != nil || found != nil {
+		t.Fatalf("cannot prove absence before enrollment: %v", err)
+	}
 	call("POST", post, statement, "", 401)
 	call("POST", post, statement, "bad-secret", 401)
 	wrong := st
@@ -272,19 +306,7 @@ func TestCellLogPostgres(t *testing.T) {
 	b, _ = packageStatement(bad, label, key)
 	call("POST", post, b, "fixture", 409)
 	call("GET", logHTTP.URL+"/v1/changes/0", "", "fixture", 401)
-	call("GET", lookup(), "", "fixture", 503)
-	independentTime.Store(now.Add(time.Hour).Unix())
-	if err := service.Tick(t.Context(), at); err == nil {
-		t.Fatal("future independent cosignature counted")
-	}
-	independentTime.Store(now.Add(-time.Hour).Unix())
-	if err := service.Tick(t.Context(), at); err == nil {
-		t.Fatal("stale independent cosignature counted")
-	}
-	call("GET", check, "", "", 503)
-	call("GET", obj.URL+"/kt-test/kt/cells/"+cell+"/checkpoint", "", "", 404)
-	independentTime.Store(now.Add(-5 * time.Second).Unix())
-	if err := service.Tick(t.Context(), at); err != nil {
+	if err := service.Tick(t.Context(), at.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	var first struct {
@@ -307,13 +329,13 @@ func TestCellLogPostgres(t *testing.T) {
 	if got := string(call("GET", staticURL, "", "", 200)); got != first.Checkpoint {
 		t.Fatal("static copy differs")
 	}
-	bundle := call("GET", logHTTP.URL+"/v1/tile/entries/000.p/1", "", "", 200)
-	tile := call("GET", logHTTP.URL+"/v1/tile/0/000.p/1", "", "", 200)
-	if len(bundle) != 34 || binary.BigEndian.Uint16(bundle) != 32 || smt.Hash(tile) != epochlog.LeafHash(bundle[2:]) || smt.Hash(tile) != smt.Hash(head.Root) {
+	bundle := call("GET", logHTTP.URL+"/v1/tile/entries/000.p/2", "", "", 200)
+	tile := call("GET", logHTTP.URL+"/v1/tile/0/000.p/2", "", "", 200)
+	if len(bundle) != 68 || len(tile) != 64 || binary.BigEndian.Uint16(bundle) != 32 || binary.BigEndian.Uint16(bundle[34:]) != 32 || smt.Hash(tile) != epochlog.LeafHash(bundle[2:34]) || smt.Hash(tile[32:]) != epochlog.LeafHash(bundle[36:]) || epochlog.NodeHash(smt.Hash(tile), smt.Hash(tile[32:])) != smt.Hash(head.Root) {
 		t.Fatal("tile differs from checkpoint")
 	}
 	for _, w := range witnessURLs {
-		fork, err := checkpoint.New(origin, 1, smt.Hash{99})
+		fork, err := checkpoint.New(origin, 2, smt.Hash{99})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -321,10 +343,10 @@ func TestCellLogPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		call("POST", w+"/add-checkpoint", ktwire.AddRequest(1, nil, fork.Text()+"\n"+line), "", 422)
+		call("POST", w+"/add-checkpoint", ktwire.AddRequest(2, nil, fork.Text()+"\n"+line), "", 422)
 	}
 	independentTime.Store(time.Now().Unix())
-	if err := service.Tick(t.Context(), at); err != nil {
+	if err := service.Tick(t.Context(), at.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	refreshed := string(call("GET", check, "", "", 200))
@@ -380,10 +402,10 @@ func TestCellLogPostgres(t *testing.T) {
 	st.PreviousSignature = nil
 	b, _ = packageStatement(st, label, nextKey)
 	call("POST", post, b, "fixture", 202)
-	if err := service.Tick(t.Context(), at.Add(time.Minute)); err != nil {
+	if err := service.Tick(t.Context(), at.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	q.Set("previous_size", "1")
+	q.Set("previous_size", "2")
 	q.Set("from_version", "1")
 	var second struct {
 		kt.ViewProof
@@ -394,18 +416,23 @@ func TestCellLogPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	view, err = ktv.VerifyView(second.ViewProof, &head, kt.FirstSight, time.Now())
-	if err != nil || view.Head().Size != 2 || len(second.Chain) != 1 || !bytes.Equal(second.Statement, second.Chain[0]) {
+	if err != nil || view.Head().Size != 3 || len(second.Chain) != 1 || !bytes.Equal(second.Statement, second.Chain[0]) {
 		t.Fatalf("bad extension proof: %v", err)
 	}
 	latest, err := view.VerifyStatement(org, subject, kt.MessagesMaster, second.Entry)
 	if err != nil || latest == nil || latest.Version != 2 || *latest.Previous != digest {
 		t.Fatalf("invalid version 2: %v", err)
 	}
-	q.Set("previous_size", "3")
+	q.Set("previous_size", "4")
 	call("GET", lookup(), "", "fixture", 409)
-	q.Set("previous_size", "2")
-	if err := service.Tick(t.Context(), at.Add(2*time.Minute)); err != nil {
-		t.Fatal(err)
+	q.Set("previous_size", "3")
+	failCheckpoint.Store(true)
+	if err := service.Tick(t.Context(), at.Add(3*time.Minute)); err == nil {
+		t.Fatal("static PUT unexpectedly succeeded")
+	}
+	failCheckpoint.Store(false)
+	if c, err := checkpoint.Parse(call("GET", staticURL, "", "", 200)); err != nil || c.Size() != 3 {
+		t.Fatalf("static head advanced despite failed PUT: %v", err)
 	}
 	var retired struct {
 		Statement []byte
@@ -425,6 +452,25 @@ func TestCellLogPostgres(t *testing.T) {
 	}
 	if err := restarted.Tick(t.Context(), at.Add(3*time.Minute)); err != nil {
 		t.Fatal(err)
+	}
+	if c, err := checkpoint.Parse(call("GET", staticURL, "", "", 200)); err != nil || c.Size() != 4 {
+		t.Fatalf("interrupted static copy did not recover: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO kt_statement (label,version,hash,retired)
+		VALUES (decode(repeat('ff',32),'hex'),1,decode(repeat('00',32),'hex'),false)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO kt_statement (label,version,hash,retired)
+		SELECT decode(lpad(to_hex(i),64,'0'),'hex'),1,decode(repeat('00',32),'hex'),false
+		FROM generate_series(1,256) AS i`); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Tick(t.Context(), at.Add(4*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var epochIndex sql.NullInt64
+	if err := db.QueryRow(`SELECT epoch FROM kt_statement WHERE label=decode(repeat('ff',32),'hex')`).Scan(&epochIndex); err != nil || !epochIndex.Valid || epochIndex.Int64 != 4 {
+		t.Fatalf("the oldest queued label starved at the batch boundary: %v %v", epochIndex, err)
 	}
 	if _, err := logsvc.Open(context.Background(), cfg, db, static, ed, key, client); err == nil {
 		t.Fatal("same database opened with different hybrid key")

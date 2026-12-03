@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS kt_epoch (
 CREATE TABLE IF NOT EXISTS kt_statement (
  label bytea NOT NULL, version bigint NOT NULL CHECK (version > 0),
  hash bytea NOT NULL, body bytea, signer bytea, retired boolean NOT NULL,
+ position bigint GENERATED ALWAYS AS IDENTITY,
  epoch bigint REFERENCES kt_epoch(idx), PRIMARY KEY (label, version)
 );
 CREATE INDEX IF NOT EXISTS kt_pending ON kt_statement (label, version) WHERE epoch IS NULL;
@@ -198,24 +199,29 @@ func (s *store) seal(ctx context.Context, cell string, now time.Time) (uint64, e
 	if now.Unix() < last+60 {
 		return size, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT ON (label) label, version, hash FROM kt_statement WHERE epoch IS NULL ORDER BY label, version LIMIT $1`, ktwire.Batch)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = rows.Close() }()
-	var changes []ktwire.Change
-	for rows.Next() {
-		l, err := scanLeaf(rows)
+	changes := []ktwire.Change{}
+	if size > 0 {
+		rows, err := tx.QueryContext(ctx, `SELECT label, version, hash FROM (
+			SELECT DISTINCT ON (label) label, version, hash, position FROM kt_statement
+			WHERE epoch IS NULL ORDER BY label, version
+		) AS pending ORDER BY position LIMIT $1`, ktwire.Batch)
 		if err != nil {
 			return 0, err
 		}
-		changes = append(changes, ktwire.Change{Leaf: l})
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	if len(changes) == 0 {
-		return size, nil
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			l, err := scanLeaf(rows)
+			if err != nil {
+				return 0, err
+			}
+			changes = append(changes, ktwire.Change{Leaf: l})
+		}
+		if err := rows.Err(); err != nil {
+			return 0, err
+		}
+		if len(changes) == 0 {
+			return size, nil
+		}
 	}
 	v, err := s.view(ctx, tx, size)
 	if err != nil {

@@ -88,8 +88,8 @@ func (a *audit) append(cell string, e epoch) error {
 	if e.Index == nil || *e.Index != index {
 		return fmt.Errorf("audit: expected epoch index %d", index)
 	}
-	if e.Time == nil || *e.Time < 0 || len(e.Changes) == 0 {
-		return fmt.Errorf("audit: epoch %d needs a Unix timestamp and at least one change", index)
+	if e.Time == nil || *e.Time < 0 || (index != 0 && len(e.Changes) == 0) {
+		return fmt.Errorf("audit: epoch %d needs a Unix timestamp and a change set (empty only at genesis)", index)
 	}
 	if e.proofOld != nil && a.m.Root() != *e.proofOld {
 		return errors.New("audit: old proof root does not match replayed map")

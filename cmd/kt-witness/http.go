@@ -132,7 +132,7 @@ func getEpoch(ctx context.Context, client *http.Client, logURL *url.URL, cfg con
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var data ktwire.Epoch
-	if resp.StatusCode != http.StatusOK || readJSON(resp.Body, 8<<20, &data) != nil || data.Index != index || data.Time < 0 || len(data.Changes) == 0 || len(data.Changes) > ktwire.Batch {
+	if resp.StatusCode != http.StatusOK || readJSON(resp.Body, 8<<20, &data) != nil || data.Index != index || data.Time < 0 || (index != 0 && len(data.Changes) == 0) || len(data.Changes) > ktwire.Batch {
 		return epoch{}, errors.New("invalid change set response")
 	}
 	e := epoch{Index: &data.Index, Time: &data.Time, proofOld: &data.OldRoot, proofRoot: &data.Root}

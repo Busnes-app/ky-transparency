@@ -141,7 +141,7 @@ func TestWitnessBinary(t *testing.T) {
 		call("cosign", request{Checkpoint: sign("other.example.org", 1, r1, logKey), Epochs: []epoch{e1}}, "origin")
 		call("cosign", request{Checkpoint: n1}, "audit coverage")
 		call("cosign", request{Checkpoint: n1, Epochs: []epoch{makeEpoch(1, leaf)}}, "expected epoch index")
-		call("cosign", request{Checkpoint: n1, Epochs: []epoch{makeEpoch(0)}}, "at least one change")
+		call("cosign", request{Checkpoint: n1, Epochs: []epoch{makeEpoch(0)}}, "consistency mismatch")
 		call("cosign", request{Checkpoint: n1, Epochs: []epoch{makeEpoch(0, second)}}, "version")
 		accept(request{n1, []epoch{e1}})
 	})

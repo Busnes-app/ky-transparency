@@ -101,8 +101,8 @@ func (s *Service) ask(ctx context.Context, w witness, t *epochlog.Tree, note str
 	return ""
 }
 
-// Tick seals at most one nonempty epoch per minute and refreshes cosignatures
-// even when no new leaf was queued. A failed attempt changes no published view.
+// Tick seals genesis, then at most one nonempty epoch per minute. Idle ticks
+// refresh cosignatures. The static copy can lag a committed database head.
 func (s *Service) Tick(ctx context.Context, at time.Time) error {
 	size, err := s.store.seal(ctx, s.cell, at)
 	if err != nil {
@@ -181,14 +181,6 @@ func (s *Service) publish(ctx context.Context, v *snapshot, note string) error {
 	if !s.verified(note, kt.FirstSight) {
 		return errors.New("witness quorum expired before publication")
 	}
-	if missing {
-		_, err = s.public.PutIfAbsent(ctx, key, strings.NewReader(note), int64(len(note)))
-	} else {
-		_, err = s.public.PutIfMatch(ctx, key, object.ETag, strings.NewReader(note), int64(len(note)))
-	}
-	if err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, `UPDATE kt_log SET published_size=$1, published_note=$2`, size, note); err != nil {
 		return err
 	}
@@ -198,10 +190,19 @@ func (s *Service) publish(ctx context.Context, v *snapshot, note string) error {
 	 (SELECT 1 FROM kt_statement r WHERE r.label=s.label AND r.retired AND r.epoch >= $1 AND r.epoch < $2)`, old, size); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// The API must stop serving retired bodies before the static URL can
+	// advertise their retirement. Retrying an interrupted copy is safe.
+	if missing {
+		_, err = s.public.PutIfAbsent(ctx, key, strings.NewReader(note), int64(len(note)))
+	} else {
+		_, err = s.public.PutIfMatch(ctx, key, object.ETag, strings.NewReader(note), int64(len(note)))
+	}
+	return err
 }
 
-// The static copy can be ahead of PostgreSQL after an interrupted PUT/commit.
 // A restored or divergent journal must not sign over a different history.
 func (s *Service) static(ctx context.Context, v *snapshot) (s3.Object, bool, error) {
 	r, object, err := s.public.Get(ctx, s.prefix()+"checkpoint", "")

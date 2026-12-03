@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 	"time"
 
@@ -115,7 +116,7 @@ func path(m int, l []Hash) []Hash {
 
 // ConsistencyProof proves the tree of the first m leaves is a prefix of the first n.
 func (t *Tree) ConsistencyProof(m, n uint64) ([]Hash, error) {
-	if n > t.Size() || m > n {
+	if m > math.MaxInt32 || n > math.MaxInt32 || n > t.Size() || m > n {
 		return nil, errSize
 	}
 	if m == 0 || m == n {

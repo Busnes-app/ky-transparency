@@ -59,8 +59,10 @@ Run `kt-log -config FILE -listen ADDR` behind HTTPS. The private JSON config con
 
 `POST /v1/statements` takes `{label, statement}` (64 lowercase hex digits and the canonical
 ky-primitives `kt.Statement` JSON object). It returns `202` to queue, `409` when the version
-or predecessor is not the current queued tail. In a 60-second tick at most one change per
-label and 256 total become an epoch. Idle ticks do not add epochs; they renew signatures.
+or predecessor is not the current queued tail. The first tick creates an empty-map genesis
+so that the first enrollment can verify absence. Later 60-second ticks take the oldest
+eligible queued statements (at most one per label and 256 total). Idle ticks renew signatures
+without adding an epoch.
 
 `GET /v1/lookup?label=…&org=…&subject=…&kind=…` recomputes the label and checks the app's
 org access even for absence. Optional `from_version` is exclusive, and `previous_size`
@@ -68,7 +70,11 @@ requests a consistency proof from a client's own pin. The response flattens the 
 `ViewProof` and `Entry` and includes the leaf and ordered base64 canonical `chain`. Resume
 at `next_version` if present; do not use a key until the entire required chain verifies.
 A retirement returns an opaque leaf and no body; this is not absence or a usable key.
-The app must retire all labels on erasure and coordinate backup and WAL retention.
+New API reads stop returning the retired bodies before the static checkpoint advances. The
+static copy can lag while a copy is retried. The app must retire all labels on erasure and
+coordinate backup and WAL retention. Apps still check that a device-list digest verifies with
+the contemporaneous master; those statements are separate labels and can land in different
+epochs.
 
 `GET /v1/checkpoint` and `/v1/tile/…` are public and serve the witnessed head and C2SP
 hash tiles and entry bundles. `GET /v1/changes/{epoch}` is only for configured audit keys;
