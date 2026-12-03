@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
         env:
           POSTGRES_USER: kt
           POSTGRES_PASSWORD: kt-ci
@@ -26,7 +26,7 @@ jobs:
         ports:
           - 5432/tcp
         options: >-
-          --health-cmd 'pg_isready -U kt -d kt'
+          --health-cmd "pg_isready -h 127.0.0.1 -U kt -d kt"
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
