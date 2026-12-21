@@ -3,7 +3,7 @@ module github.com/Busnes-app/ky-transparency
 go 1.27.0
 
 require (
-	github.com/Busnes-app/ky-primitives v0.13.1
+	github.com/Busnes-app/ky-primitives v0.14.0
 	github.com/jackc/pgx/v5 v5.13.0
 )
 
